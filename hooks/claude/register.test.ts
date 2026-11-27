@@ -71,16 +71,31 @@ test('a delivery whose process fails attaches one error entry to the tool result
   expect(runs[0]?.argv[1]).toBe('claude/mod.bb')
 })
 
+// The engine stamps the call id and, in a subagent, the agent id on a tool
+// call; a call the test makes carries them the same way, spread in past the
+// input's typing.
+const stamped = (tool_use_id: string, agentId?: string) => ({ tool_use_id, ...(agentId === undefined ? {} : { agentId }) })
+
 test('a delivery that succeeds attaches what the process printed, after the tool result', async ($, on) => {
   const runs = session(on, () => ({ value: PROCESS_DELIVERED }))
   on('tool.call', () => ({ result: 'ran' }))
-  const result = await $.tool.call({ tool: 'Bash', command: 'printf x > somewhere' })
+  const result = await $.tool.call({ tool: 'Bash', command: 'printf x > somewhere', ...stamped('toolu-bash-1') })
   expect(result.context).toEqual([DELIVERED])
   const stdin = JSON.parse(runs[0]?.stdin ?? '{}')
   expect(stdin.kind).toBe('shell')
   expect(stdin.input.session_id).toBe('session-test')
   expect(stdin.input.cwd).toBe('/project/sub')
-  expect(stdin.input.tool_input).toEqual({ command: 'printf x > somewhere' })
+  expect(stdin.input.tool_name).toBe('Bash')
+  expect(stdin.input.tool_use_id).toBe('toolu-bash-1')
+})
+
+test("a shell command's text stays out of the process input, so a settings file it names cannot stop the delivery", async ($, on) => {
+  const runs = session(on, () => ({ value: PROCESS_DELIVERED }))
+  on('tool.call', () => ({ result: 'ran' }))
+  await $.tool.call({ tool: 'Bash', command: 'jq .hooks ~/.claude/settings.json', ...stamped('toolu-bash-2') })
+  expect(runs.length).toBe(1)
+  expect(runs[0]?.stdin?.includes('settings.json')).toBe(false)
+  expect(runs[0]?.stdin?.includes('jq')).toBe(false)
 })
 
 test('a hook that throws still attaches an error entry, through its catch handler', async ($, on) => {
@@ -88,7 +103,23 @@ test('a hook that throws still attaches an error entry, through its catch handle
   on('tool.call', () => ({ result: 'ran' }))
   const result = await $.tool.call({ tool: 'Bash', command: 'true' })
   expect(result.context?.length).toBe(1)
-  expect((result.context?.[0] ?? '').startsWith('[rule-fairy error: shell delivery threw]\n')).toBe(true)
+  const entry = result.context?.[0] ?? ''
+  expect(entry.startsWith('[rule-fairy error: shell delivery threw]\n')).toBe(true)
+  expect(entry.includes('the launcher vanished')).toBe(true)
+})
+
+test("a process Claude Code refuses over a settings file name is reported as refused, not as the host's write warning", async ($, on) => {
+  session(on, () => ({
+    deny: 'a Claude Code settings file is not for plugins outside policy to write; read settings with $.settings.read',
+  }))
+  on('tool.call', () => ({ result: 'written' }))
+  const result = await $.tool.call({ tool: 'Write', file_path: '/project/.claude/settings.local.json', content: '{}' })
+  expect(result.deny).toBe(undefined)
+  expect(result.context).toEqual([
+    '[rule-fairy error: edit delivery refused by Claude Code]\n' +
+      "Claude Code does not start a plugin's process whose input names a Claude Code settings file, and this event's text named one. Rule Fairy reads and writes no settings file.\n" +
+      'No matched rules were injected or marked as injected.',
+  ])
 })
 
 test("a subagent's tool call is delivered for, against the subagent's own conversation", async ($, on) => {
@@ -102,20 +133,21 @@ test("a subagent's tool call is delivered for, against the subagent's own conver
     },
   )
   on('tool.call', () => ({ result: 'written' }))
-  // The engine stamps the agent id on a subagent's calls; a call the test
-  // makes carries it the same way, spread in past the input's typing.
-  const inSubagent = { agentId: 'agent-7' }
   const result = await $.tool.call({
     tool: 'Write',
     file_path: '/project/src/a.clj',
     content: '(ns a)',
-    ...inSubagent,
+    ...stamped('toolu-write-1', 'agent-7'),
   })
   expect(result.context).toEqual([DELIVERED])
   const stdin = JSON.parse(runs[0]?.stdin ?? '{}')
   expect(stdin.input.session_id).toBe('session-test')
   expect(stdin.input.agent_id).toBe('agent-7')
-  expect(stdin.input.tool_input).toEqual({ file_path: '/project/src/a.clj', content: '(ns a)' })
+  expect(stdin.input.tool_use_id).toBe('toolu-write-1')
+  // The path alone goes to the process; the content, which may name
+  // anything, stays behind.
+  expect(stdin.input.tool_input).toEqual({ file_path: '/project/src/a.clj' })
+  expect(runs[0]?.stdin?.includes('(ns a)')).toBe(false)
   expect(JSON.stringify(reads)).toContain('agent-7')
 })
 

@@ -142,6 +142,12 @@ follow it.
   documentation, and splitting a delivery across several hooks to stay under
   the cap needs a batch protocol whose failure modes outnumber the problem.
   The Codex adapter keeps its settings hooks, whose cap is configurable.
+  The mod hands the process only what the selection reads: the prompt or
+  task text, the edited file's path, the tool call's id, and nothing of a
+  shell command. Claude Code 2.1.332 and later refuse to start a plugin's
+  process whose arguments or standard input name a Claude Code settings
+  file, whatever the process does with the name, so a shell command's text
+  and an edit's content stay out of the process.
 - Every hook updates its session's state under a per-session file lock.
   Claude Code runs tool calls, and so their hooks, side by side; Codex
   launches the hooks matching an event concurrently and runs a subagent's
@@ -226,6 +232,17 @@ follow it.
   load. `claude plugin test`, run from a directory without a mod, says
   whether mods can load at all but does not report that policy; its
   refusal shows in the debug log.
+- **An event that names a Claude Code settings file gets no delivery on
+  Claude Code 2.1.332 and later.** Claude Code refuses to start a plugin's
+  process whose arguments or standard input name `.claude/settings.json`,
+  `.claude/settings.local.json`, `.claude/cowork_settings.json` or the
+  settings file of a configured `CLAUDE_CONFIG_DIR`, whatever the process
+  does with the name. The mod hands its process no shell command and no
+  edit content, so what remains is a prompt or a subagent's task that
+  names such a file, and an edit of one. Each is reported as a delivery
+  refused by Claude Code. The edit's rules come with the next matching
+  event; the prompt's are not delivered. Rule Fairy reads and writes no
+  settings file.
 - **The conversation read is bounded.** The mod reads the newest 4,096
   entries of the conversation, so a rule delivered further back than that,
   in a session that never compacted, is delivered again.

@@ -2,10 +2,13 @@
 
 ;; Entry point of the Claude Code mod, hooks/claude/register.ts: one process
 ;; per event. Reads {"kind": "prompt" | "spawn" | "edit" | "shell", "input":
-;; {...}} from stdin, where input carries the fields of Claude Code's hook
-;; input (session_id, prompt, tool_name, tool_input, agent_id, spawn_id)
-;; plus in_context_frames, the heads of the Rule Fairy frames the mod found
-;; in the conversation, and prints {"context": [...]}: the context entries
+;; {...}} from stdin, where input carries what the selection reads: session_id
+;; and agent_id, the state key; prompt, the prompt or a subagent's task, with
+;; spawn_id; tool_name and tool_input, the latter holding the edited file's
+;; path key alone; tool_use_id, which tells two tool calls with the same
+;; input apart in the event id, the hash of the whole input; and
+;; in_context_frames, the heads of the Rule Fairy frames the mod found in
+;; the conversation. The mod prints {"context": [...]}: the context entries
 ;; the mod attaches after the prompt or the tool result, or appends to a
 ;; subagent's task, none when nothing is due. A prompt and a subagent's task
 ;; at spawn select by keyword and alwaysApply, an edit by the edited path's

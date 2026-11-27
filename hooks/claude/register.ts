@@ -13,17 +13,34 @@
 // task inside the reminder wrapper the engine gives hook context, since a
 // spawn has no context channel; the subagent's first event reads it back
 // from its own prompt. A prompt another agent or process composed delivers
-// nothing. A delivery that fails, its
-// process exiting non-zero or the hook itself throwing or timing out,
-// attaches one error entry naming the failure and logs a line to the
-// transcript, so the model and the person both see it, and the prompt or
-// tool goes on as if unhooked. Once a prompt has entered the session no
-// context can attach any more, so a failure after that point is logged only.
+// nothing. The process gets only what the selection reads: the prompt or
+// task text, the edited file's path, the tool call's id, and nothing of a
+// shell command, since Claude Code refuses to start a plugin's process whose
+// arguments or standard input name a Claude Code settings file, whatever the
+// process does with the name. A delivery that fails, its process exiting
+// non-zero or the hook itself throwing or timing out, attaches one error
+// entry naming the failure and logs a line to the transcript, so the model
+// and the person both see it, and the prompt or tool goes on as if unhooked;
+// a delivery refused over a settings file name is named as refused, since
+// the host's message reads as if the plugin had tried to write the file.
+// Once a prompt has entered the session no context can attach any more, so
+// a failure after that point is logged only.
 import type { EngineInterface, HookFailure, Register } from 'claude-code'
 
 type Kind = 'prompt' | 'edit' | 'shell' | 'spawn'
 
 const EDIT_TOOL = /^(Edit|Write|MultiEdit|NotebookEdit)$|^mcp__.*(edit|write|patch)/
+
+// The keys of an edit tool's input that name the edited file: the one part
+// of the input the edit selection reads.
+const EDITED_PATH_KEYS = new Set(['file_path', 'notebook_path', 'path'])
+
+// Claude Code 2.1.332 and later refuse to start a plugin's process whose
+// arguments or standard input name a Claude Code settings file; the refusal
+// arrives as a thrown hook failure carrying this message.
+const SETTINGS_FILE_REFUSAL = /settings file is not for plugins outside policy/
+const SETTINGS_FILE_REFUSAL_DETAIL =
+  "Claude Code does not start a plugin's process whose input names a Claude Code settings file, and this event's text named one. Rule Fairy reads and writes no settings file."
 
 // Prompts the person did not write: a background task's report, another
 // session's message, a coordinator's hand-off, an observer's note or a
@@ -84,8 +101,20 @@ function reportFailure($: EngineInterface, kind: Kind, failure: string, detail: 
   return failureEntry(kind, failure, detail)
 }
 
-function hookFailure(error: HookFailure): string {
-  return error.kind === 'timeout' ? 'timed out' : 'threw'
+// The entry a hook failure gets, the failure named by its kind: a timeout,
+// the host's refusal over a settings file name, or any other throw with the
+// host's message as its detail.
+function reportHookFailure($: EngineInterface, kind: Kind, error: HookFailure): string {
+  const message = error.message ?? ''
+  if (error.kind === 'timeout') return reportFailure($, kind, 'timed out', message)
+  if (SETTINGS_FILE_REFUSAL.test(message)) {
+    return reportFailure($, kind, 'refused by Claude Code', SETTINGS_FILE_REFUSAL_DETAIL)
+  }
+  return reportFailure($, kind, 'threw', message)
+}
+
+function editedPath(input: object): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(input).filter(([key]) => EDITED_PATH_KEYS.has(key)))
 }
 
 // The wrapper the model reads a hook's context in, written into a
@@ -149,7 +178,7 @@ function withFailure<R extends { deny?: string; context?: readonly string[] }>(
   result: R,
   error: HookFailure,
 ): R {
-  const entry = reportFailure($, kind, hookFailure(error), error.message ?? '')
+  const entry = reportHookFailure($, kind, error)
   return result.deny !== undefined ? result : withContext(result, [entry])
 }
 
@@ -159,7 +188,7 @@ export const register: Register = on => {
     const context = await deliver($, 'prompt', { prompt: e.text }, {})
     return next(withContext(e, context))
   }).catch(($, e, next) => {
-    const entry = reportFailure($, 'prompt', hookFailure(next.error), next.error.message ?? '')
+    const entry = reportHookFailure($, 'prompt', next.error)
     return next.called ? next(e) : next(withContext(e, [entry]))
   })
 
@@ -175,7 +204,7 @@ export const register: Register = on => {
     )
     return context.length === 0 ? next(e) : next({ ...e, prompt: withSpawnContext(e.prompt, context) })
   }).catch(($, e, next) => {
-    const entry = reportFailure($, 'spawn', hookFailure(next.error), next.error.message ?? '')
+    const entry = reportHookFailure($, 'spawn', next.error)
     return next.called ? next(e) : next({ ...e, prompt: withSpawnContext(e.prompt, [entry]) })
   })
 
@@ -186,7 +215,7 @@ export const register: Register = on => {
     const context = await deliver(
       $,
       'edit',
-      { tool_name: tool, tool_input: toolInput, agent_id: agentId },
+      { tool_name: tool, tool_use_id, tool_input: editedPath(toolInput), agent_id: agentId },
       { agentId },
     )
     return withContext(result, context)
@@ -198,7 +227,7 @@ export const register: Register = on => {
     const context = await deliver(
       $,
       'shell',
-      { tool_name: 'Bash', tool_input: { command: e.command }, agent_id: e.agentId },
+      { tool_name: 'Bash', tool_use_id: e.tool_use_id, agent_id: e.agentId },
       { agentId: e.agentId },
     )
     return withContext(result, context)
